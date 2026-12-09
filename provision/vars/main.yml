@@ -6,6 +6,12 @@ ssh_users:
     github: orangewolf
   - name: max
     github: maxkadel
+  - name: shana
+    github: ShanaLMoore
+  - name: kirk
+    github: kirkkwang
+  - name: larita
+    github: laritakr
 ghcr_token: "{{ lookup('file', 'files/ghcr_token') | trim }}"
 ansible_become_password: "{{ lookup('file', 'files/ansible_become_password') | trim }}"
 git_repo_url: "https://orangewolf:{{ ghcr_token | urlencode }}@github.com/notch8/adventist_knapsack.git"
