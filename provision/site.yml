@@ -46,7 +46,9 @@
       loop: "{{ environments[env].mounts }}"
       loop_control:
         label: "{{ item.path }}"
+      tags: [never, mounts]
 
+    # Mounting over a live data dir hides its contents from the containers using it.
     - name: Mount volumes and persist (UUID-based)
       ansible.posix.mount:
         path: "{{ item.path }}"
@@ -57,6 +59,7 @@
       loop: "{{ environments[env].mounts }}"
       loop_control:
         label: "{{ item.path }}"
+      tags: [never, mounts]
 
     - name: Create shared data group
       group:
@@ -72,16 +75,17 @@
       loop: "{{ ssh_users }}"
       tags: [storage-perms]
 
-    - name: Set permissions on mounted storage directories
+    # Service data dirs (solr, fcrepo, zoo, ...) and /var/lib/docker keep their own owners.
+    - name: Set permissions on shared storage directories
       file:
         path: "{{ item.path }}"
         owner: root
         group: adventist-data
         mode: '2775'      # setgid + rwxrwsr-x
-      loop: "{{ environments[env].mounts }}"
-
-    - name: Update apt cache
-      apt:
+      loop:
+        - path: /store/keep
+        - path: /store/tmp
+      tags: [storage-perms]
 
     - name: Install required packages
       apt:
@@ -274,9 +278,9 @@
           set_fact:
             compose_download_arch: >-
               {{ ('linux-x86_64'
-                  if ansible_architecture in ['x86_64','amd64']
-                  else ('linux-aarch64' if ansible_architecture in ['aarch64','arm64']
-                        else ansible_architecture)) }}
+                  if ansible_facts['architecture'] in ['x86_64','amd64']
+                  else ('linux-aarch64' if ansible_facts['architecture'] in ['aarch64','arm64']
+                        else ansible_facts['architecture'])) }}
 
         - name: Create CLI plugins dir (fallback install)
           file:
@@ -301,6 +305,19 @@
             group: root
             mode: '0755'
           when: compose_pkg_install is not defined or compose_pkg_install is failed or compose_pkg_install is skipped
+
+        - name: Check for standalone docker-compose
+          stat:
+            path: /usr/local/bin/docker-compose
+          register: standalone_compose
+
+        # bin/deploy calls `docker-compose`.
+        - name: Link standalone docker-compose to the Compose plugin
+          file:
+            src: "{{ compose_plugin_path }}"
+            dest: /usr/local/bin/docker-compose
+            state: link
+          when: not standalone_compose.stat.exists
 
         - name: Verify 'docker compose' is available
           command: docker compose version
