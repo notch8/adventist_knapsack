@@ -62,7 +62,7 @@
       group:
         name: adventist-data
         state: present
-      tags: [storage-perms]
+      tags: [storage-perms, users]
 
     - name: Add SSH users to shared group
       user:
@@ -70,7 +70,7 @@
         groups: adventist-data
         append: yes
       loop: "{{ ssh_users }}"
-      tags: [storage-perms]
+      tags: [storage-perms, users]
 
     - name: Set permissions on mounted storage directories
       file:
@@ -326,9 +326,11 @@
         name: "{{ item.name }}"
         state: present
         create_home: yes
-        groups: adm,sudo,docker
+        groups: adm,sudo,docker,adventist-data
+        append: yes
         shell: /bin/bash
       loop: "{{ ssh_users }}"
+      tags: [users]
 
     - name: Configure sudo without password
       copy:
@@ -337,6 +339,20 @@
         mode: '0440'
         validate: /usr/sbin/visudo -cf %s
       loop: "{{ ssh_users }}"
+      tags: [users]
+
+    - name: Start interactive shells in the app directory
+      lineinfile:
+        path: "/home/{{ item.name }}/.bashrc"
+        line: '[ "$PWD" = "$HOME" ] && cd /store/keep/adventist_knapsack'
+        create: yes
+        owner: "{{ item.name }}"
+        group: "{{ item.name }}"
+        mode: '0644'
+      loop: "{{ ssh_users }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: [users]
 
     - name: Fetch GitHub SSH keys on remote host
       ansible.builtin.uri:
@@ -344,23 +360,50 @@
         return_content: yes
         status_code: [200, 404]
         validate_certs: yes
+      check_mode: false  # read-only GET; lets --check show the real key changes
       register: github_key
       loop: "{{ ssh_users }}"
       loop_control:
         label: "{{ item.name }} ← {{ item.github }}"
-      tags: github_keys
+      tags: [github_keys, users]
+
+    # Allows Ed25519/ECDSA (incl. security-key variants) and RSA >= 3072 bits
+    # (a 3072-bit RSA public key is ~544 base64 chars, 2048-bit ~372). Drops DSA.
+    - name: Filter GitHub keys to accepted algorithms and sizes
+      set_fact:
+        github_accepted_keys: >-
+          {{ github_accepted_keys | default({}) | combine({
+               item.item.name: (item.content | default('')).splitlines()
+                 | select('match', '^(ssh-ed25519|sk-ssh-ed25519@openssh.com|ecdsa-sha2-nistp(256|384|521)|sk-ecdsa-sha2-nistp256@openssh.com|ssh-rsa [A-Za-z0-9+/=]{500,})( |$)')
+                 | list
+             }) }}
+      when: item.status | default(0) == 200
+      loop: "{{ github_key.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      tags: [github_keys, users]
+
+    - name: Report GitHub keys that were skipped
+      debug:
+        msg: "{{ item.item.name }}: skipped {{ ((item.content | default('')).splitlines() | length) - (github_accepted_keys[item.item.name] | default([]) | length) }} key(s) (DSA or RSA under 3072 bits)"
+      when: item.status | default(0) == 200 and ((item.content | default('')).splitlines() | length) > (github_accepted_keys[item.item.name] | default([]) | length)
+      loop: "{{ github_key.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      tags: [github_keys, users]
 
     - name: Install fetched GitHub keys into users' authorized_keys (remote)
       authorized_key:
-        user: "{{ item.item.name }}"
+        user: "{{ item.key }}"
+        path: "/home/{{ item.key }}/.ssh/authorized_keys"
         state: present
-        key: "{{ item.content | default('') }}"
+        key: "{{ item.value | join('\n') }}"
         manage_dir: yes
-      when: item.status == 200 and (item.content is defined) and (item.content | length > 0)
-      loop: "{{ github_key.results }}"
+      when: item.value | length > 0
+      loop: "{{ github_accepted_keys | default({}) | dict2items }}"
       loop_control:
-        label: "{{ item.item.name }} ← {{ item.item.github }}"
-      tags: github_keys
+        label: "{{ item.key }}"
+      tags: [github_keys, users]
 
     - name: Configure Docker login
       docker_login:
